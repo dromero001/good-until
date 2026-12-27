@@ -1,0 +1,38 @@
+# Everything on your own computer. The passwords are invented and only this machine can reach the port.
+name: good-until
+
+services:
+  postgres:
+    image: postgres:19-alpine
+    environment: {POSTGRES_DB: books, POSTGRES_USER: app, POSTGRES_PASSWORD: invented}
+    volumes: [books:/var/lib/postgresql]
+    restart: unless-stopped
+    healthcheck:
+      test: [CMD, pg_isready, -U, app, -d, books]
+      interval: 2s
+      retries: 30
+
+  redis:
+    image: redis:8-alpine
+    command: [redis-server, --save, "", --appendonly, "no"]
+    restart: unless-stopped
+
+  bank:
+    build: .
+    image: good-until
+    depends_on: {postgres: {condition: service_healthy}, redis: {condition: service_started}}
+    restart: unless-stopped
+    ports: ["127.0.0.1:8090:8080"]
+    mem_limit: 512m
+    environment:
+      SPRING_PROFILES_ACTIVE: demo
+      SERVER_ADDRESS: 0.0.0.0
+      SPRING_DATASOURCE_URL: jdbc:postgresql://postgres/books
+      SPRING_DATA_REDIS_HOST: redis
+    healthcheck:
+      test: [CMD, wget, -qO-, "http://localhost:8080/actuator/health/readiness"]
+      interval: 3s
+      retries: 40
+
+volumes:
+  books:

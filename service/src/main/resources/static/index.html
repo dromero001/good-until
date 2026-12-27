@@ -1,0 +1,32 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Good Until</title>
+<link rel="stylesheet" href="style.css">
+<script type="module" src="page.js"></script>
+</head>
+<body>
+<main>
+  <h1>Good Until</h1>
+  <p data-text="intro"></p>
+  <h2 data-text="yourMoney"></h2>
+  <ul id="wallets"></ul>
+  <form id="ask">
+    <label><span data-text="change"></span> <input id="amount" inputmode="decimal" value="100" required></label>
+    <label><span data-text="from"></span> <select id="sell"></select></label>
+    <label><span data-text="to"></span> <select id="buy"></select></label>
+    <button data-text="askPrice"></button>
+  </form>
+  <section id="offer" hidden>
+    <p id="deal"></p>
+    <p id="rate"></p>
+    <progress id="time" max="1" value="1" aria-hidden="true"></progress>
+    <p id="left"></p>
+    <button id="yes" type="button" data-text="accept"></button>
+  </section>
+  <p id="message" role="status"></p>
+</main>
+</body>
+</html>
