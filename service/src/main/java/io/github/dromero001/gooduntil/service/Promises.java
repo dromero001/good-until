@@ -30,6 +30,18 @@ class Promises {
             return true
             """, Boolean.class);
 
+    /**
+     * A yes has arrived: writes down when, the first time, and answers that moment from then on. Whoever said yes before asking for
+     * another price keeps the first one, so both things are looked at together.
+     */
+    private static final RedisScript<String> YES = RedisScript.of("""
+            local first = redis.call('GET', KEYS[1])
+            if first then return first end
+            if redis.call('GET', KEYS[2]) ~= ARGV[1] then return 'REPLACED' end
+            redis.call('SET', KEYS[1], ARGV[2], 'PX', ARGV[3])
+            return ARGV[2]
+            """, String.class);
+
     private final StringRedisTemplate redis;
 
     Promises(StringRedisTemplate redis) {
@@ -47,11 +59,22 @@ class Promises {
         if (found == null) {
             return Optional.empty();
         }
-        Quote quote = read(id, found);
-        if (!id.toString().equals(redis.opsForValue().get(current(quote)))) {
+        return Optional.of(read(id, found));
+    }
+
+    /** When the first yes to this quote arrived: this one, or one before that did not get an answer. */
+    Instant firstYes(Quote quote, Instant arrived) {
+        String first = redis.execute(YES, List.of("yes:" + quote.id(), current(quote)), quote.id().toString(), arrived.toString(),
+                String.valueOf(KEEP.toMillis()));
+        if ("REPLACED".equals(first)) {
             throw new RefusedException(RefusedException.Reason.REPLACED);
         }
-        return Optional.of(quote);
+        return Instant.parse(first);
+    }
+
+    /** That yes came to nothing by the customer's side, so it does not keep the price waiting: the next one counts from when it arrives. */
+    void forgetYes(Quote quote) {
+        redis.delete("yes:" + quote.id());
     }
 
     /** The same whichever way the exchange goes: the way back is as good as the way there to bet against the bank. */
@@ -63,12 +86,14 @@ class Promises {
 
     private static String write(Quote q) {
         return String.join(" ", q.customer().toString(), String.valueOf(q.gives().units()), q.gives().currency().name(),
-                String.valueOf(q.gets().units()), q.gets().currency().name(), q.rate().toPlainString(), q.until().toString());
+                String.valueOf(q.gets().units()), q.gets().currency().name(), q.rate().toPlainString(), q.margin().toPlainString(),
+                q.until().toString());
     }
 
     private static Quote read(UUID id, String text) {
         String[] part = text.split(" ");
         return new Quote(id, UUID.fromString(part[0]), new Money(Long.parseLong(part[1]), Currency.valueOf(part[2])),
-                new Money(Long.parseLong(part[3]), Currency.valueOf(part[4])), new BigDecimal(part[5]), Instant.parse(part[6]));
+                new Money(Long.parseLong(part[3]), Currency.valueOf(part[4])), new BigDecimal(part[5]), new BigDecimal(part[6]),
+                Instant.parse(part[7]));
     }
 }

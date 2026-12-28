@@ -14,10 +14,14 @@ import java.util.Map;
 import java.util.TreeMap;
 import java.util.UUID;
 import org.springframework.context.annotation.Profile;
-import org.springframework.dao.DataAccessException;
+import org.springframework.dao.DataAccessResourceFailureException;
+import org.springframework.dao.RecoverableDataAccessException;
+import org.springframework.dao.TransientDataAccessException;
+import org.springframework.data.redis.RedisSystemException;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.ProblemDetail;
 import org.springframework.transaction.CannotCreateTransactionException;
+import org.springframework.transaction.TransactionSystemException;
 import org.springframework.web.bind.annotation.ExceptionHandler;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PathVariable;
@@ -34,7 +38,8 @@ class ExchangeController {
                @NotNull Currency buy) {
     }
 
-    record Offer(UUID id, String gives, Currency sell, String gets, Currency buy, String rate, Instant until, long goodForMillis) {
+    record Offer(UUID id, String gives, Currency sell, String gets, Currency buy, String rate, String marginPercent, Instant until,
+                 long goodForMillis) {
     }
 
     record Done(UUID id, String gave, Currency sold, String got, Currency bought, String rate, Instant at) {
@@ -52,7 +57,7 @@ class ExchangeController {
     Offer quote(@Valid @RequestBody Ask ask) {
         Quote q = exchanges.quote(ask.customer(), Money.of(ask.amount(), ask.sell()), ask.buy());
         return new Offer(q.id(), text(q.gives()), q.gives().currency(), text(q.gets()), q.gets().currency(), q.rate().toPlainString(),
-                q.until(), Quote.GOOD_FOR.toMillis());
+                q.margin().movePointRight(2).stripTrailingZeros().toPlainString(), q.until(), Quote.GOOD_FOR.toMillis());
     }
 
     @PostMapping("/quotes/{id}/acceptance")
@@ -122,8 +127,9 @@ class ExchangeController {
             return ProblemDetail.forStatusAndDetail(HttpStatus.BAD_REQUEST, "That amount does not exist in that currency");
         }
 
-        /** PostgreSQL or Redis do not answer, or are too busy. Asking again is safe. */
-        @ExceptionHandler({DataAccessException.class, CannotCreateTransactionException.class})
+        /** PostgreSQL or Redis do not answer, or are too busy. Asking again is safe. Any other error of theirs is a bug: a 500, with its trace. */
+        @ExceptionHandler({TransientDataAccessException.class, DataAccessResourceFailureException.class, RecoverableDataAccessException.class,
+                RedisSystemException.class, CannotCreateTransactionException.class, TransactionSystemException.class})
         ProblemDetail tooBusy(Exception e) {
             return ProblemDetail.forStatusAndDetail(HttpStatus.SERVICE_UNAVAILABLE, "Not now. Ask again");
         }

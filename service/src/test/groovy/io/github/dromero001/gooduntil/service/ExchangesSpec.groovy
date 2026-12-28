@@ -20,7 +20,6 @@ import java.time.ZoneOffset
 import java.util.concurrent.Callable
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.Executors
-import java.util.concurrent.ThreadLocalRandom
 import org.jooq.DSLContext
 import org.springframework.beans.factory.annotation.Autowired
 import org.springframework.boot.test.context.SpringBootTest
@@ -33,6 +32,7 @@ import org.springframework.dao.TransientDataAccessException
 import org.springframework.test.context.DynamicPropertyRegistry
 import org.springframework.test.context.DynamicPropertySource
 import org.springframework.transaction.CannotCreateTransactionException
+import org.springframework.transaction.support.TransactionTemplate
 import org.testcontainers.containers.GenericContainer
 import org.testcontainers.postgresql.PostgreSQLContainer
 import spock.lang.Specification
@@ -85,6 +85,7 @@ class ExchangesSpec extends Specification {
 
     @Autowired Exchanges exchanges
     @Autowired DSLContext sql
+    @Autowired TransactionTemplate transaction
     @Autowired TestClock clock
     @Autowired StillMarket market
     @LocalServerPort int port
@@ -137,6 +138,85 @@ class ExchangesSpec extends Specification {
 
         then:
         exchanges.accept(quote.id(), arrived).got() == quote.gets()
+    }
+
+    def "a yes that arrived in time and found the bank busy is still in time when it is repeated"() {
+        given: 'somebody else holds the wallets'
+        def customer = customerWith('1000.00', EUR)
+        def quote = exchanges.quote(customer, Money.of('100.00', EUR), USD)
+        def holding = holdTheWalletsOf(customer)
+        clock.advance(Duration.ofSeconds(31))
+
+        when:
+        accept(quote.id())
+
+        then: 'the bank says it is busy'
+        thrown(TransientDataAccessException)
+
+        when: 'the customer asks again, late by now'
+        holding.release()
+        clock.advance(Duration.ofSeconds(10))
+
+        then:
+        accept(quote.id()).got() == quote.gets()
+
+        cleanup:
+        holding?.release()
+    }
+
+    def "while a yes is being dealt with, repeating it or asking for another price does not undo it"() {
+        given:
+        def customer = customerWith('1000.00', EUR)
+        def quote = exchanges.quote(customer, Money.of('100.00', EUR), USD)
+        def holding = holdTheWalletsOf(customer)
+        clock.advance(Duration.ofSeconds(31))
+        def first = Executors.newVirtualThreadPerTaskExecutor().submit({ insist { accept(quote.id()) } } as Callable)
+        Thread.sleep(300)
+
+        when: 'the first yes waits for the wallets, and meanwhile the customer repeats it late and asks for another price'
+        clock.advance(Duration.ofSeconds(5))
+        exchanges.quote(customer, Money.of('100.00', EUR), USD)
+        def second = Executors.newVirtualThreadPerTaskExecutor().submit({ insist { accept(quote.id()) } } as Callable)
+        holding.release()
+
+        then:
+        first.get() == second.get()
+        wallets(customer) == [EUR: '900.00', USD: '109.67']
+
+        cleanup:
+        holding?.release()
+    }
+
+    def "a yes without the money does not keep the price waiting for it"() {
+        given:
+        def customer = customerWith('50.00', EUR)
+        def quote = exchanges.quote(customer, Money.of('100.00', EUR), USD)
+
+        when:
+        accept(quote.id())
+
+        then:
+        def poor = thrown(RefusedException)
+        poor.reason() == NOT_ENOUGH_MONEY
+
+        when: 'the money comes when the thirty seconds are over'
+        clock.advance(Duration.ofSeconds(40))
+        exchanges.deposit(customer, Money.of('100.00', EUR))
+        accept(quote.id())
+
+        then:
+        def late = thrown(RefusedException)
+        late.reason() == TOO_LATE
+    }
+
+    def "repeating a yes gives exactly the same answer"() {
+        given: 'a rate that ends in zeros and a clock with nanoseconds'
+        clock.now = Instant.parse('2026-12-29T10:00:00.123456789Z')
+        def quote = exchanges.quote(customerWith('1000.00', EUR), Money.of('100.00', EUR), GBP)
+
+        expect:
+        accept(quote.id()) == accept(quote.id())
+        post("/quotes/${quote.id()}/acceptance", [:]).body == post("/quotes/${quote.id()}/acceptance", [:]).body
     }
 
     def "too late, the promise is over and nothing moves"() {
@@ -195,25 +275,25 @@ class ExchangesSpec extends Specification {
         theBooksBalance()
     }
 
-    def "crossing exchanges of one customer do not block each other, and no money appears"() {
+    def "three hundred crossing exchanges of one customer all go through, and no money appears"() {
         given:
         def customer = customerWith('100000.00', EUR)
         [USD, GBP, JPY, KWD].each { accept(exchanges.quote(customer, Money.of('10000.00', EUR), it).id()) }
+        def pairs = [Currency.values().toList(), Currency.values().toList()].combinations().findAll { a, b -> a < b }
+        def random = new Random(29)
 
-        when:
-        together((1..300).collect { { ->
-            def random = ThreadLocalRandom.current()
-            def pair = Currency.values().toList().shuffled().take(2)
-            try {
-                def gives = new Money(random.nextLong(1, 5_000), pair[0])
-                def quote = insist { exchanges.quote(customer, gives, pair[1]) }
-                insist { accept(quote.id()) }
-            } catch (RefusedException ignored) {
-                // replaced by another thread, or too small to be worth a cent
+        when: 'thirty times, one exchange for each of the ten pairs, each in one direction or the other, all at once'
+        def done = (1..30).collectMany {
+            def quotes = pairs.collect { a, b ->
+                def (from, to) = random.nextBoolean() ? [a, b] : [b, a]
+                insist { exchanges.quote(customer, Money.of('10', from), to) }
             }
-        } })
+            together(quotes.collect { quote -> { -> insist { accept(quote.id()) } } })
+        }
 
         then:
+        done.size() == 300
+        done*.id().toSet().size() == 300
         theBooksBalance()
         sql.fetchValue("select deadlocks from pg_stat_database where datname = current_database()") == 0
     }
@@ -286,6 +366,21 @@ class ExchangesSpec extends Specification {
         } finally {
             threads.close()
         }
+    }
+
+    /** Takes the locks of a customer's wallets, as another exchange would, until it is told to let go. */
+    private Map holdTheWalletsOf(UUID customer) {
+        def held = new CountDownLatch(1)
+        def letGo = new CountDownLatch(1)
+        def done = Thread.startVirtualThread {
+            transaction.executeWithoutResult {
+                sql.fetch('select * from wallet where customer_id = ? for update', customer)
+                held.countDown()
+                letGo.await()
+            }
+        }
+        held.await()
+        [release: { -> letGo.countDown(); done.join() }]
     }
 
     private static insist(Closure ask) {

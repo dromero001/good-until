@@ -6,3 +6,5 @@ dist/
 .angular/
 .env
 *.log
+test-results/
+playwright-report/

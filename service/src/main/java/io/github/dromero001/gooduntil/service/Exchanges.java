@@ -39,9 +39,10 @@ class Exchanges {
     }
 
     /**
-     * Saying yes twice is saying it once: the second time gets the same exchange, even if by then the promise has ended.
+     * Saying yes twice is saying it once: the second time gets the same exchange, even if by then the promise has ended or the first yes
+     * is still being dealt with. What counts is when the first one arrived.
      *
-     * @param arrived when the yes reached us
+     * @param arrived when this yes reached us
      */
     Exchange accept(UUID quoteId, Instant arrived) {
         Optional<Exchange> done = books.exchange(quoteId);
@@ -49,13 +50,22 @@ class Exchanges {
             return done.get();
         }
         Quote quote = promises.find(quoteId).orElseThrow(() -> new NotFoundException(quoteId));
-        quote.requireInTime(arrived);
+        quote.requireInTime(promises.firstYes(quote, arrived));
+        try {
+            return exchange(quote);
+        } catch (RefusedException e) {
+            promises.forgetYes(quote);
+            throw e;
+        }
+    }
+
+    private Exchange exchange(Quote quote) {
         return transaction.execute(t -> {
             Currency gives = quote.gives().currency();
             Currency gets = quote.gets().currency();
             Map<Currency, Money> wallets = books.lock(quote.customer(), gives, gets);
             // somebody may have finished this very exchange while we waited for the wallets
-            return books.exchange(quoteId).orElseGet(() -> {
+            return books.exchange(quote.id()).orElseGet(() -> {
                 if (quote.gives().isMoreThan(wallets.get(gives))) {
                     throw new RefusedException(Reason.NOT_ENOUGH_MONEY);
                 }

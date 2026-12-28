@@ -7,7 +7,12 @@ spring:
     password: invented
     hikari:
       connection-timeout: 2000
-      data-source-properties.options: -c lock_timeout=1500
+      data-source-properties:
+        # Whoever queues for a wallet gives its connection back; and if this machine dies in the middle, PostgreSQL lets go of what it held
+        options: -c lock_timeout=1500 -c idle_in_transaction_session_timeout=5000 -c tcp_keepalives_idle=10 -c tcp_keepalives_interval=5 -c tcp_keepalives_count=3
+        # And if the one that dies is PostgreSQL, we do not wait for it for ever
+        socketTimeout: 10
+        tcpKeepAlive: true
   data.redis:
     host: localhost
     timeout: 200ms

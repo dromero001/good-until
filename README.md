@@ -17,9 +17,10 @@ loses. How do you keep a promise without being taken for a fool?
 
 - **Money is never made out of nothing.** 100,000 random exchanges there and back, between currencies with two, three and no decimals: nobody
   ever ends up with more than they started with. Nor by splitting one exchange into two.
-- **Saying yes fifty times at once** is one exchange.
-- **Three hundred crossing exchanges** by one customer, euros to yens while yens go to euros: none blocks another, and for every currency
-  the books add up to zero. Without the order in which wallets are locked, this test fails.
+- **Saying yes fifty times at once** is one exchange. So is a yes at second 29 whose answer gets lost and is repeated, tried in a real browser.
+- **Knowing every price beforehand** is not enough to win: a player who sees the next hour of our market ends up with no more than they had.
+- **Three hundred exchanges** by one customer, ten at a time over crossing pairs of currencies: all of them go through, none blocks another, and for every
+  currency the books add up to zero. Without the order in which wallets are locked, this test fails.
 
 ## Try it
 
@@ -37,8 +38,10 @@ Open http://localhost:8090. You get 1,000 invented euros.
 |---|---|
 | `core` | Margin, rounding and how long a promise lasts. No dependencies |
 | `service` | HTTP and a page; promises in Redis, money in PostgreSQL through jOOQ |
+| `page-tests` | The page in a real browser, with a bank that loses answers |
 
-Java 21, Spring Boot, PostgreSQL, jOOQ, Flyway, Redis, Spock, Testcontainers. `./gradlew check` runs the tests; it needs Java 25 and Docker.
+Java 21, Spring Boot, PostgreSQL, jOOQ, Flyway, Redis, Spock, Testcontainers, Playwright. `./gradlew check` runs the tests; it needs Java 25 and Docker. Those of the page: `npm ci && npm test` in
+`page-tests`.
 
 ## Licence
 

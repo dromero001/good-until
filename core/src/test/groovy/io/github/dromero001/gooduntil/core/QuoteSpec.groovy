@@ -62,6 +62,35 @@ class QuoteSpec extends Specification {
         'a price six seconds old' | Money.of('10000', JPY)  | EUR  | Duration.ofSeconds(6) || PRICE_TOO_OLD
     }
 
+    def "the rate is rounded down before it is used, and nobody is given the difference"() {
+        when: '1 / 3 less 0.3 % is 0.33233333333..., and ten digits of it are used'
+        def quote = Quote.offer(UUID.randomUUID(), UUID.randomUUID(), Money.of('900000000.00', EUR), USD,
+                new Price(0.333333333333333333, TUESDAY), TUESDAY)
+
+        then:
+        quote.rate() == 0.3323333333
+        quote.gets() == Money.of('299099999.97', USD)
+    }
+
+    def "at the weekend the bank keeps more, and the price is the last one of Friday"() {
+        given:
+        def saturday = Instant.parse('2026-12-26T12:00:00Z')
+        def friday = Instant.parse('2026-12-25T21:59:59Z')
+
+        when:
+        def quote = Quote.offer(UUID.randomUUID(), UUID.randomUUID(), Money.of('100.00', EUR), USD, new Price(1.10, friday), saturday)
+
+        then:
+        quote.gets() == Money.of('108.90', USD)
+
+        when: 'but not one of Friday morning'
+        Quote.offer(UUID.randomUUID(), UUID.randomUUID(), Money.of('100.00', EUR), USD, new Price(1.10, friday - Duration.ofHours(8)), saturday)
+
+        then:
+        def refused = thrown(RefusedException)
+        refused.reason() == PRICE_TOO_OLD
+    }
+
     def "going there and back never makes money, not even without a margin"() {
         given:
         def random = new Random(27)
